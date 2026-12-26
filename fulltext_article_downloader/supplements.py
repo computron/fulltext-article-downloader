@@ -4,7 +4,8 @@ Opt-in: `fetch(..., supplements=True)`. Publishers keep supplements apart from
 the article, as separate files (PDF, spreadsheets, archives, videos) that are
 usually free even when the article is not. Open-access indexes do not list
 them, so they are found where the publisher puts them: an API when there is
-one (ChemRxiv, Elsevier, Europe PMC), otherwise the article's landing page.
+one (ChemRxiv, Elsevier, Europe PMC), otherwise, when scraping is allowed,
+the article's landing page.
 Files land next to the article as <base>_si1.<ext>, <base>_si2.<ext>, ...
 A missing supplement never affects the article's result.
 """
@@ -44,12 +45,15 @@ MAX_FILES = 20
 
 def _get_html(url):
     """Landing page as (final_url, html): browser User-Agent, then a Chrome TLS
-    fingerprint for hosts that refuse plain clients. None when neither works."""
+    fingerprint for hosts that refuse plain clients. None when neither works,
+    and always None unless scraping is allowed."""
+    if not tools.allows("scrape"):
+        return None, None
     for get, extra in ((requests.get, {}), (tools._cffi_requests.get if tools._cffi_requests else None, {"impersonate": "chrome"})):
         if get is None:
             continue
         try:
-            r = get(url, headers={"User-Agent": tools.BROWSER_USER_AGENT}, timeout=tools.REQUEST_TIMEOUT, **extra)
+            r = get(url, headers={"User-Agent": tools.user_agent()}, timeout=tools.REQUEST_TIMEOUT, **extra)
         except Exception:
             continue
         if r.status_code == 200 and "html" in (r.headers.get("Content-Type") or ""):
@@ -76,7 +80,7 @@ def _links_from_html(html, base_url):
 
 def _chemrxiv_links(doi):
     r = tools._get_with_retry(requests.get, f"https://www.cambridge.org/engage/coe/public-api/v1/items/doi/{doi}",
-                              headers={"User-Agent": tools.BROWSER_USER_AGENT}, timeout=tools.REQUEST_TIMEOUT)
+                              headers={"User-Agent": tools.user_agent()}, timeout=tools.REQUEST_TIMEOUT)
     if r.status_code != 200:
         return []
     return [s["asset"]["original"]["url"] for s in r.json().get("suppItems") or []
@@ -88,7 +92,7 @@ def _elsevier_links(doi):
     full-text XML, served by the object API to the same key. Entitled keys
     only; figures and the article's own PDF are not attachments."""
     api_key = os.getenv("ELSEVIER_API_KEY")
-    if not api_key:
+    if not api_key or not tools.allows("api"):
         return []
     r = tools._get_with_retry(requests.get, f"https://api.elsevier.com/content/article/doi/{doi}",
                               headers={"X-ELS-APIKey": api_key, "Accept": "text/xml"}, timeout=tools.REQUEST_TIMEOUT)
@@ -163,7 +167,7 @@ def _extension(url, response):
 
 
 def _download(url, output_dir, base_name, index):
-    headers = {"User-Agent": tools.BROWSER_USER_AGENT}
+    headers = {"User-Agent": tools.user_agent()}
     if url.startswith("https://api.elsevier.com/"):
         headers["X-ELS-APIKey"] = os.getenv("ELSEVIER_API_KEY", "")
     if "biorxiv.org" in url or "medrxiv.org" in url:

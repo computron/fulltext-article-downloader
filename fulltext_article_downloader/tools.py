@@ -30,6 +30,30 @@ BROWSER_USER_AGENT = (
 # DSpace hosts answer browsers with 406. Downloads therefore retry once with
 # the plain python-requests User-Agent when the browser UA gets no PDF.
 PLAIN_USER_AGENT = requests.utils.default_user_agent()
+# Sent by default: says what is asking, as the terms of most APIs ask.
+TOOL_USER_AGENT = "fulltext-article-downloader (+https://github.com/computron/fulltext-article-downloader)"
+
+# How far downloads go, set by FULLTEXT_MODE:
+#   open    open-access copies only, through APIs and open file links (default)
+#   api     also subscribed content through publisher APIs, with your keys
+#   scrape  also publisher web pages, with a browser User-Agent
+MODES = ("open", "api", "scrape")
+
+
+def allows(need):
+    """Whether FULLTEXT_MODE reaches the mode `need`."""
+    value = (os.getenv("FULLTEXT_MODE") or "open").strip().lower()
+    if value not in MODES:
+        raise ValueError(f"FULLTEXT_MODE must be one of {', '.join(MODES)}, not {value!r}")
+    return MODES.index(value) >= MODES.index(need)
+
+
+def user_agent():
+    """The User-Agent for requests that set none: a browser's when scraping is
+    allowed, else one naming this tool."""
+    return BROWSER_USER_AGENT if allows("scrape") else TOOL_USER_AGENT
+
+
 # Status codes worth one retry: rate limiting and transient server errors.
 # Publisher and index APIs return these sporadically under concurrent load,
 # and a single 2 s pause usually clears them.
@@ -80,12 +104,14 @@ def _bot_wall_response(response):
 class Fetched(str):
     """Path of a downloaded file. Behaves as a plain str; `note` carries a
     caveat when the file is not the publisher's version of record (preprint,
-    accepted manuscript) and `source` names the route that produced it."""
+    accepted manuscript), `source` names the route that produced it and
+    `license` is the copy's license when the source states one (eg cc-by)."""
 
-    def __new__(cls, path, note=None, source=None):
+    def __new__(cls, path, note=None, source=None, license=None):
         obj = super().__new__(cls, path)
         obj.note = note
         obj.source = source
+        obj.license = license
         return obj
 
 
@@ -155,14 +181,15 @@ def _download_file(url: str, output_path: str, headers=None, session=None,
     removed and an Exception raised. Leave it False for routes that can
     legitimately return non-PDF full text (e.g. XML).
 
-    A browser User-Agent is sent unless the caller sets one. When that yields
-    no PDF (HTML body, 403 or 406) the request is retried with the plain
-    python-requests User-Agent, then, if curl_cffi is installed and no session
-    cookies are involved, with a Chrome TLS fingerprint.
+    user_agent() is sent unless the caller sets one. When that yields no PDF
+    (HTML body, 403 or 406) the request is retried with the plain
+    python-requests User-Agent, then, if scraping is allowed, curl_cffi is
+    installed and no session cookies are involved, with a Chrome TLS
+    fingerprint.
     """
     req = session.get if session else requests.get
     caller = headers or {}
-    browser_headers = {"User-Agent": BROWSER_USER_AGENT, **caller}
+    browser_headers = {"User-Agent": user_agent(), **caller}
     try:
         return _fetch_once(req, url, output_path, browser_headers, expect_pdf)
     except _Retryable as e:
@@ -174,7 +201,7 @@ def _download_file(url: str, output_path: str, headers=None, session=None,
         except _Retryable as e:
             last_error = e
     # 403 or an anti-bot page: try a real browser TLS fingerprint.
-    if _cffi_requests is not None and session is None and last_error.status in (200, 403):
+    if allows("scrape") and _cffi_requests is not None and session is None and last_error.status in (200, 403):
         try:
             return _fetch_once(_cffi_requests.get, url, output_path, browser_headers, expect_pdf,
                                impersonate="chrome")
@@ -245,7 +272,7 @@ def _pdf_link_from_landing_page(url):
     .pdf. HAL and Columbia's repository serve that markup to non-browser
     clients and a script shell to browsers, so the plain User-Agent goes
     first. Returns an absolute URL or None."""
-    for agent in (PLAIN_USER_AGENT, BROWSER_USER_AGENT):
+    for agent in (PLAIN_USER_AGENT, user_agent()):
         try:
             r = _get_with_retry(requests.get, url, headers={"User-Agent": agent}, timeout=REQUEST_TIMEOUT)
         except Exception:
@@ -495,7 +522,8 @@ def download_via_unpaywall(doi: str, output_path: str):
     Tries every OA location (best first), not only best_oa_location: publisher
     PDF links are often bot-blocked (403) while a PMC or repository copy of the
     same paper downloads fine. PMC-hosted copies usually carry no url_for_pdf,
-    so those are fetched through Europe PMC's PDF render endpoint.
+    so those go through the PMC route's APIs, or Europe PMC's PDF render when
+    scraping is allowed. Copies on publisher sites are tried only then.
     Requires an email configured for Unpaywall (UNPAYWALL_EMAIL).
     """
     email = os.getenv("UNPAYWALL_EMAIL")
@@ -522,39 +550,49 @@ def download_via_unpaywall(doi: str, output_path: str):
     # which are the ones most often bot-blocked.
     rank = {"publishedVersion": 0, "acceptedVersion": 1, "submittedVersion": 2}
     locations.sort(key=lambda loc: (rank.get(loc.get("version"), 3), loc.get("host_type") == "publisher"))
-    candidates = []  # (url, version)
+    candidates = []  # (url, version, license); "pmc:<id>" for a PMC copy
     for loc in locations:
+        if loc.get("host_type") == "publisher" and not allows("scrape"):
+            continue
         version = loc.get("version") or ""
-        pdf_url = loc.get("url_for_pdf")
-        if pdf_url and pdf_url not in [c[0] for c in candidates]:
-            candidates.append((pdf_url, version))
-        # Repository records often carry only the landing page; the page itself
-        # either serves the PDF or names it (HAL, DSpace, Columbia, TU Delft).
-        landing = loc.get("url")
-        if loc.get("host_type") == "repository" and landing and landing not in [c[0] for c in candidates]:
-            candidates.append((landing, version))
+        license = loc.get("license")
         # PMC moved from www.ncbi.nlm.nih.gov/pmc/articles/ to
         # pmc.ncbi.nlm.nih.gov/articles/ in 2024; Unpaywall now reports both forms.
         m = re.search(
             r"(?:ncbi\.nlm\.nih\.gov/(?:pmc/)?articles/|europepmc\.org/articles/)(?:PMC)?(\d+)",
-            loc.get("url") or "")
+            loc.get("url") or "", re.I)
+        if m and not allows("scrape"):  # PMC asks programs to use its APIs, as the PMC route does
+            if f"pmc:PMC{m.group(1)}" not in [c[0] for c in candidates]:
+                candidates.append((f"pmc:PMC{m.group(1)}", version, license))
+            continue
+        pdf_url = loc.get("url_for_pdf")
+        if pdf_url and pdf_url not in [c[0] for c in candidates]:
+            candidates.append((pdf_url, version, license))
+        # Repository records often carry only the landing page; the page itself
+        # either serves the PDF or names it (HAL, DSpace, Columbia, TU Delft).
+        landing = loc.get("url")
+        if loc.get("host_type") == "repository" and landing and landing not in [c[0] for c in candidates]:
+            candidates.append((landing, version, license))
         if m:
             epmc_url = f"https://europepmc.org/articles/PMC{m.group(1)}?pdf=render"
             if epmc_url not in [c[0] for c in candidates]:
-                candidates.append((epmc_url, version))
+                candidates.append((epmc_url, version, license))
     if not candidates:
         raise Exception(f"No open-access PDF found for DOI: {doi}")
     errors = []
-    for pdf_url, version in candidates:
+    for pdf_url, version, license in candidates:
         try:
-            path = _download_pdf_or_linked(pdf_url, output_path)
+            if pdf_url.startswith("pmc:"):
+                path = download_via_pmc(pdf_url[4:], output_path)
+            else:
+                path = _download_pdf_or_linked(pdf_url, output_path)
         except Exception as e:
             errors.append(str(e))
             continue
-        note = None
+        note = getattr(path, "note", None)
         if version and version != "publishedVersion":
             note = f"{version} from a repository, not the publisher's version of record"
-        return Fetched(path, note=note, source="unpaywall")
+        return Fetched(path, note=note, source="unpaywall", license=license)
     raise Exception(
         f"All OA locations failed for DOI {doi}: " + "; ".join(errors))
 
@@ -789,6 +827,7 @@ def download_via_biorxiv(doi: str, output_path: str):
     accordingly. No credentials needed.
     """
     candidates = []  # (server, pdf_url)
+    license = None
     for server in ("biorxiv", "medrxiv"):
         _biorxiv_pace()
         try:
@@ -799,6 +838,7 @@ def download_via_biorxiv(doi: str, output_path: str):
             versions = []
         if versions:
             candidates = [(server, f"https://www.{server}.org/content/{doi}v{versions[-1].get('version', 1)}.full.pdf")]
+            license = versions[-1].get("license")
             break
     if not candidates:
         candidates = [(s, f"https://www.{s}.org/content/{doi}.full.pdf") for s in ("biorxiv", "medrxiv")]
@@ -809,7 +849,8 @@ def download_via_biorxiv(doi: str, output_path: str):
             _biorxiv_pace()
             try:
                 path = _download_file(pdf_url, output_path, expect_pdf=True)
-                return Fetched(path, source="biorxiv", note=f"{server} preprint, not a journal version of record")
+                return Fetched(path, source="biorxiv", note=f"{server} preprint, not a journal version of record",
+                               license=license)
             except Exception as e:
                 errors.append(str(e))
                 if "status code: 503" in str(e) and attempt < 2:
@@ -838,10 +879,7 @@ def _biorxiv_pace():
         _biorxiv_last_call[0] = time.time()
 
 
-# www.mdpi.com refuses requests from cloud-provider address ranges (HTTP 403
-# for every User-Agent and TLS fingerprint), which is where agents commonly
-# run. The CDN that holds the article PDFs does not. Its path needs the
-# journal's URL slug: for most journals the DOI's journal code (ijms, jcm,
+# MDPI serves its article PDFs from a CDN. The path needs the journal's URL slug: for most journals the DOI's journal code (ijms, jcm,
 # su), for the rest the title without spaces (energies, remotesensing), and
 # for a few neither.
 _MDPI_SLUGS = {"applied sciences": "applsci"}
@@ -906,7 +944,7 @@ def download_via_osti(doi: str, output_path: str):
     api_url = "https://www.osti.gov/api/v1/records"
     try:
         r = _get_with_retry(requests.get, api_url, params={"doi": doi},
-                            headers={"User-Agent": BROWSER_USER_AGENT},
+                            headers={"User-Agent": user_agent()},
                             timeout=REQUEST_TIMEOUT)
     except Exception as e:
         raise Exception(f"Error connecting to OSTI API: {e}")
@@ -934,13 +972,15 @@ def download_via_europepmc(doi: str, output_path: str):
     Download an open-access copy listed in Europe PMC's record for the DOI.
     Besides PMC-hosted articles, Europe PMC records carry `fullTextUrlList`
     entries pointing at repository copies (author manuscripts in institutional
-    archives) that Unpaywall lists without a PDF link. No credentials needed.
+    archives) that Unpaywall lists without a PDF link. Those links and the PDF
+    render are web pages, tried only when scraping is allowed; otherwise the
+    PMC copy comes through Europe PMC's and NCBI's APIs. No credentials needed.
     """
     api_url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
     try:
         r = _get_with_retry(requests.get, api_url,
                             params={"query": f"DOI:{doi}", "format": "json", "resultType": "core"},
-                            headers={"User-Agent": BROWSER_USER_AGENT}, timeout=REQUEST_TIMEOUT)
+                            headers={"User-Agent": user_agent()}, timeout=REQUEST_TIMEOUT)
     except Exception as e:
         raise Exception(f"Error connecting to Europe PMC: {e}")
     if r.status_code != 200:
@@ -951,42 +991,45 @@ def download_via_europepmc(doi: str, output_path: str):
         try:
             data = _get_with_retry(requests.get, api_url,
                                    params={"query": f"DOI:{doi}", "format": "json", "resultType": "core"},
-                                   headers={"User-Agent": BROWSER_USER_AGENT}, timeout=REQUEST_TIMEOUT).json()
+                                   headers={"User-Agent": user_agent()}, timeout=REQUEST_TIMEOUT).json()
         except Exception as e:
             raise Exception(f"Error connecting to Europe PMC: {e}")
         if "resultList" not in data:
             raise Exception("Europe PMC search answered twice without a result list (transient)")
     results = data["resultList"].get("result") or []
-    candidates = []  # (url, note)
-    pmc_copy = None  # (pmcid, is_open_access) when the article's full text is in PMC
+    candidates = []  # (url, note, license)
+    pmc_copy = None  # (pmcid, is_open_access, license) when the article's full text is in PMC
     for rec in results:
         if (rec.get("doi") or "").lower() != doi.lower():
             continue
+        license = rec.get("license")
         pmcid = rec.get("pmcid")
         if pmcid and rec.get("inEPMC") == "Y":
-            pmc_copy = (pmcid, rec.get("isOpenAccess") == "Y")
+            pmc_copy = (pmcid, rec.get("isOpenAccess") == "Y", license)
+        if not allows("scrape"):
+            continue
         if pmcid and rec.get("isOpenAccess") == "Y":
-            candidates.append((f"https://europepmc.org/articles/{pmcid}?pdf=render", None))
+            candidates.append((f"https://europepmc.org/articles/{pmcid}?pdf=render", None, license))
         for u in (rec.get("fullTextUrlList") or {}).get("fullTextUrl") or []:
             if u.get("documentStyle") == "pdf" and (u.get("availability") or "").lower() in ("open access", "free") and u.get("url"):
                 site = u.get("site") or ""
                 where = f" (via {site})" if site and site.lower() != "unpaywall" else ""
-                candidates.append((u["url"], f"open-access copy listed by Europe PMC{where}; may be an author manuscript"))
+                candidates.append((u["url"], f"open-access copy listed by Europe PMC{where}; may be an author manuscript", license))
     if not candidates and not pmc_copy:
         raise Exception(f"Europe PMC lists no open-access PDF for DOI {doi}")
     errors = []
-    for url, note in candidates:
+    for url, note, license in candidates:
         try:
             path = _download_file(url, output_path, expect_pdf=True)
         except Exception as e:
             errors.append(str(e))
             continue
-        return Fetched(path, source="europepmc", note=note)
+        return Fetched(path, source="europepmc", note=note, license=license)
     if pmc_copy:
         # Author manuscripts deposited in PMC (NIH and other funder mandates) are in
         # Europe PMC as full text even when the article is not open access; the PMC
-        # route gets the PDF render or, when that endpoint refuses, the JATS XML.
-        pmcid, open_access = pmc_copy
+        # route gets them.
+        pmcid, open_access, license = pmc_copy
         try:
             path = download_via_pmc(pmcid, output_path)
         except Exception as e:
@@ -994,7 +1037,7 @@ def download_via_europepmc(doi: str, output_path: str):
         else:
             note = getattr(path, "note", None) if open_access else \
                 "PMC author manuscript, not the publisher's version of record"
-            return Fetched(path, source="europepmc", note=note)
+            return Fetched(path, source="europepmc", note=note, license=license)
     raise Exception(f"Europe PMC locations failed for DOI {doi}: " + "; ".join(errors))
 
 
@@ -1005,9 +1048,11 @@ def download_via_semantic(doi: str, output_path: str):
     of subscription articles) or, when the record carries none, the arXiv id
     among its `externalIds`. With SEMANTIC_SCHOLAR_API_KEY a title search
     also finds a second record of the same paper (its arXiv version); without
-    a key that endpoint answers 429. The file is usually a preprint.
+    a key that endpoint answers 429. The file is usually a preprint. Unless
+    scraping is allowed, only arXiv copies are taken, since the other links
+    often point at publisher sites.
     """
-    headers = {"User-Agent": BROWSER_USER_AGENT}
+    headers = {"User-Agent": user_agent()}
     api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
     if api_key:
         headers["x-api-key"] = api_key
@@ -1040,7 +1085,7 @@ _SEMANTIC_FIELDS = "title,openAccessPdf,externalIds"
 def _semantic_copy(record):
     """(url_or_arxiv_ref, note) for a Semantic Scholar paper record, or None."""
     oa = record.get("openAccessPdf") or {}
-    if oa.get("url"):
+    if oa.get("url") and (allows("scrape") or urlparse(oa["url"]).netloc in ("arxiv.org", "export.arxiv.org")):
         note = None if (oa.get("status") or "").lower() in ("gold", "hybrid", "bronze") else \
             "open-access copy found via Semantic Scholar, likely a preprint or author manuscript"
         return oa["url"], note
@@ -1103,7 +1148,7 @@ def _semantic_search_by_title(doi, title, headers):
 def _open_engage_item(doi: str):
     api_url = f"https://www.cambridge.org/engage/coe/public-api/v1/items/doi/{doi}"
     try:
-        r = _get_with_retry(requests.get, api_url, headers={"User-Agent": BROWSER_USER_AGENT},
+        r = _get_with_retry(requests.get, api_url, headers={"User-Agent": user_agent()},
                             timeout=REQUEST_TIMEOUT)
     except Exception as e:
         raise Exception(f"Error connecting to the Open Engage API: {e}")
@@ -1144,22 +1189,23 @@ def download_via_chemrxiv(doi: str, output_path: str):
 
 
 def download_via_pmc(pmcid: str, output_path: str):
-    """Download an open-access PubMed Central article by PMC id via Europe PMC's
-    PDF render. When the render endpoint refuses (it throttles hosts that ask
-    for many articles in a row), Europe PMC's REST service still serves the
-    full-text JATS XML, which is written next to the intended PDF path."""
-    try:
-        path = _download_file(f"https://europepmc.org/articles/{pmcid}?pdf=render", output_path, expect_pdf=True)
-        return Fetched(path, source="pmc")
-    except Exception as e:
-        pdf_error = e
+    """Download a PubMed Central article by PMC id as full-text JATS XML, from
+    Europe PMC's REST service or NCBI's efetch, the APIs both archives ask
+    programs to use. The XML is written next to the intended PDF path. When
+    scraping is allowed, Europe PMC's PDF render is tried first."""
+    errors = []
+    if allows("scrape"):
+        try:
+            path = _download_file(f"https://europepmc.org/articles/{pmcid}?pdf=render", output_path, expect_pdf=True)
+            return Fetched(path, source="pmc")
+        except Exception as e:
+            errors.append(str(e))
     # Europe PMC's REST service has the JATS XML of open-access articles; NCBI's
     # efetch also serves the XML of author manuscripts, which Europe PMC does not.
     number = re.sub(r"^PMC", "", pmcid, flags=re.I)
     sources = [("Europe PMC", f"https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML", {}),
                ("NCBI", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
                 {"db": "pmc", "id": number, "retmode": "xml", **({"api_key": os.getenv("NCBI_API_KEY")} if os.getenv("NCBI_API_KEY") else {})})]
-    errors = [str(pdf_error)]
     for name, url, params in sources:
         try:
             r = _get_with_retry(requests.get, url, params=params or None, timeout=REQUEST_TIMEOUT)
@@ -1172,7 +1218,8 @@ def download_via_pmc(pmcid: str, output_path: str):
         xml_path = os.path.splitext(output_path)[0] + ".xml"
         with open(xml_path, "wb") as f:
             f.write(r.content)
-        return Fetched(xml_path, source="pmc", note=f"full-text XML from {name}; the PDF render endpoint refused")
+        note = f"full-text XML from {name}" + ("; the PDF render endpoint refused" if allows("scrape") else "")
+        return Fetched(xml_path, source="pmc", note=note)
     raise Exception("; ".join(errors))
 
 
@@ -1186,7 +1233,7 @@ def download_via_openreview(review_id: str, output_path: str):
         # OpenReview says why only through its API
         try:
             reason = requests.get("https://api2.openreview.net/notes", params={"id": review_id},
-                                  headers={"User-Agent": BROWSER_USER_AGENT}, timeout=REQUEST_TIMEOUT).json().get("name")
+                                  headers={"User-Agent": user_agent()}, timeout=REQUEST_TIMEOUT).json().get("name")
         except Exception:
             reason = None
         if reason == "ChallengeRequiredError":

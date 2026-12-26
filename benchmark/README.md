@@ -13,7 +13,7 @@ pip install fulltext-article-downloader
 python run_regression.py --label "where you ran it"
 ```
 
-Keys are read from the environment or `~/.fulltext_keys`. `UNPAYWALL_EMAIL` is required. Items that need an
+It runs in `scrape` mode unless `FULLTEXT_MODE` says otherwise. Keys are read from the environment or `~/.fulltext_keys`. `UNPAYWALL_EMAIL` is required. Items that need an
 Elsevier or Wiley key are skipped when the key is missing or rejected. A run takes about six minutes, exits 1 on a
 regression, and writes `regression_out/report.json`.
 

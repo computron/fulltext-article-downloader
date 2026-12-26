@@ -5,7 +5,8 @@
 Needs the `mcp` extra: pip install "fulltext-article-downloader[mcp]".
 Credentials come from the environment or ~/.fulltext_keys exactly as for the
 CLI. FULLTEXT_OUTPUT_DIR sets where files go when a call gives no output_dir
-(default ./papers under the server's working directory).
+(default ./papers under the server's working directory). FULLTEXT_MODE sets
+which routes run (default: open-access copies only).
 """
 import os
 import sys
@@ -24,13 +25,16 @@ def get_paper(identifier: str, output_dir: str = "", tools: list[str] | None = N
     PubMed Central id (PMC1234567) or an OpenReview id. If you only have a
     title, find the DOI first.
 
-    Returns {"success", "path", "source", "note", "error", "attempts"}.
-    `path` is the downloaded file: a PDF, or for some Elsevier/Springer routes
-    an XML file with a markdown rendering saved next to it (text only, no
-    figures). `note` is set when the file is not the publisher's version of
+    Returns {"success", "path", "source", "note", "license", "error", "attempts"}.
+    `path` is the downloaded file: a PDF, or for PubMed Central copies and some
+    Elsevier/Springer routes an XML file (text only, no figures; Elsevier's
+    comes with a markdown rendering saved next to it). `license` is the copy's
+    license when its source states one (eg cc-by): follow its terms, such as
+    attribution. `note` is set when the file is not the publisher's version of
     record (preprint, accepted manuscript): repeat that caveat when you cite
-    it. On failure `error` lists every route tried; a failure means the paper
-    is paywalled with no open-access copy, or a host blocked the request.
+    it. On failure `error` lists every route tried; a failure means no
+    copy the mode allows exists (by default open access only), or a host
+    blocked the request.
     Then look for a preprint by title, or ask the user for the PDF.
 
     tools: optional list of route names to try instead of the publisher

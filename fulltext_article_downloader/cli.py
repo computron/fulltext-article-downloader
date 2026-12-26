@@ -13,6 +13,7 @@ import sys
 
 from . import identifiers
 from .downloader import TOOL_FUNCTIONS, fetch, fetch_many
+from .tools import MODES
 
 
 def _is_identifier(value: str) -> bool:
@@ -36,7 +37,12 @@ def main(argv=None):
     parser.add_argument("--no-check", action="store_true", help="skip title / supporting-information verification")
     parser.add_argument("--supplements", action="store_true", help="also fetch supplementary files, saved next to the article as <name>_si1.<ext>, ...")
     parser.add_argument("--log-file", help="append a download log to this file")
+    parser.add_argument("--mode", choices=MODES,
+                        help="open (default), api or scrape, as FULLTEXT_MODE; for api and scrape, check "
+                             "publishers' terms and your licenses first (see README, Modes)")
     args = parser.parse_args(argv)
+    if args.mode:
+        os.environ["FULLTEXT_MODE"] = args.mode
 
     items = list(args.items)
     # Legacy positional form: ID OUTPUT_DIR [FILENAME]

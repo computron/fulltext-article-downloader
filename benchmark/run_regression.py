@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from fulltext_article_downloader import fetch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# the set covers every route, so it runs in scrape mode unless told otherwise
+os.environ["FULLTEXT_MODE"] = os.getenv("FULLTEXT_MODE") or "scrape"
 KEY_FOR_ROUTE = {"elsevier": "ELSEVIER_API_KEY", "wiley": "WILEY_API_KEY"}
 ELSEVIER_PROBE = "10.1016/j.nanoen.2019.03.005"  # a closed article
 

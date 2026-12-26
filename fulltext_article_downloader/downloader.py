@@ -146,6 +146,13 @@ TOOL_FUNCTIONS = {
     "openreview": tools.download_via_openreview,
 }
 
+# The least FULLTEXT_MODE (see tools.MODES) each route needs: publisher APIs
+# serve subscribed content, and the rest read publisher web pages or rely on
+# the network's subscription. Unlisted routes run in every mode.
+TOOL_MODES = {"elsevier": "api", "wiley": "api", "springerpdf": "scrape", "crossref_tdm": "scrape",
+              "aps": "scrape", "cambridge": "scrape", "elife": "scrape", "paperscraper": "scrape"}
+
+
 # Tools whose only output is XML rather than PDF.
 XML_TOOLS = ("elsevier", "springeropen")
 
@@ -225,14 +232,19 @@ def fetch(identifier: str, output_dir: str, output_filename: str = None,
       Off by default: it costs a landing-page request per article.
 
     Returns a dict:
-      {"identifier", "success", "path", "source", "note", "error", "attempts", "supplements"}
-    where `note` is set when the file is not the publisher's version of record
-    and `attempts` lists every tool tried with its error.
+      {"identifier", "success", "path", "source", "note", "license", "error", "attempts", "supplements"}
+    where `note` is set when the file is not the publisher's version of record,
+    `license` is the copy's license when its source states one, and `attempts`
+    lists every tool tried with its error.
+
+    FULLTEXT_MODE decides which routes run (see TOOL_MODES): routes it rules
+    out are skipped, or reported in `attempts` when named in `tools`.
     """
     logger = _setup_logger(log_file)
-    result = {"identifier": identifier, "success": False, "path": None,
-              "source": None, "note": None, "error": None, "attempts": [], "supplements": []}
+    result = {"identifier": identifier, "success": False, "path": None, "source": None,
+              "note": None, "license": None, "error": None, "attempts": [], "supplements": []}
     try:
+        tools_module.allows("open")  # checks FULLTEXT_MODE
         kind, value = identifiers.parse(identifier)
     except ValueError as e:
         result["error"] = str(e)
@@ -269,6 +281,11 @@ def fetch(identifier: str, output_dir: str, output_filename: str = None,
         if tool not in TOOL_FUNCTIONS:
             result["attempts"].append({"tool": tool, "error": "unknown tool"})
             continue
+        need = TOOL_MODES.get(tool)
+        if need and not tools_module.allows(need):
+            if tools:  # report only routes the caller named
+                result["attempts"].append({"tool": tool, "error": f"needs FULLTEXT_MODE={need}"})
+            continue
         output_path = _output_path(output_dir, output_filename, base_name, tool)
         try:
             logger.info(f"Attempting {identifier} with tool: {tool}")
@@ -289,7 +306,7 @@ def fetch(identifier: str, output_dir: str, output_filename: str = None,
                 continue
         logger.info(f"Success with {tool} for {identifier} -> {path}")
         result.update(success=True, path=str(path), source=getattr(path, "source", None) or tool,
-                      note=getattr(path, "note", None))
+                      note=getattr(path, "note", None), license=getattr(path, "license", None))
         return result
 
     tried = "; ".join(f"{a['tool']}: {a['error']}" for a in result["attempts"])
@@ -310,7 +327,8 @@ def download_article(doi: str, output_dir: str, output_filename: str = None,
     result = fetch(doi, output_dir, output_filename=output_filename, tools=tools,
                    log_file=log_file, skip_existing=False)
     if result["success"]:
-        return tools_module.Fetched(result["path"], note=result["note"], source=result["source"])
+        return tools_module.Fetched(result["path"], note=result["note"], source=result["source"],
+                                    license=result["license"])
     last = result["attempts"][-1]["error"] if result["attempts"] else result["error"]
     raise Exception(f"All download methods failed for DOI {doi}. Last error: {last}")
 
