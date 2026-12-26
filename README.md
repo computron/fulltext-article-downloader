@@ -9,7 +9,8 @@
 
 ## Features
 
-* **Multiple retrieval methods** – Elsevier, Wiley and Springer Nature APIs, CrossRef TDM links, Unpaywall, Europe PMC, OSTI (accepted manuscripts of DOE-funded articles), Semantic Scholar's open-access index, arXiv, ChemRxiv, bioRxiv/medRxiv, Zenodo, MDPI's CDN, and direct scraping for publishers that lack easy APIs (PLOS, eLife, Cambridge, APS).
+* **Multiple retrieval methods** – Elsevier, Wiley and Springer Nature APIs, CrossRef TDM links, Unpaywall, Europe PMC, OSTI (accepted manuscripts of DOE-funded articles), Semantic Scholar's open-access index, arXiv, ChemRxiv, bioRxiv/medRxiv, Zenodo, MDPI's CDN, PLOS's file service, and direct scraping for publishers that lack easy APIs (eLife, Cambridge, APS).
+* **Open access by default** – Out of the box it fetches only open-access copies, through APIs and the file links that repositories and open-access publishers serve. `FULLTEXT_MODE` (or `--mode`) widens this: `api` adds subscribed content through publisher APIs with your keys, `scrape` adds publisher web pages (see Modes).
 * **Automatic fallback logic** – The package selects the best method based on the DOI's publisher; if one fails, the next is tried automatically.
 * **Verification** – Every PDF is checked against the article's title, and supporting-information files and abstract-only records are rejected, so a returned file is the paper you asked for.
 * **Honest results** – Each download reports which route produced the file and carries a note when it is a preprint or accepted manuscript rather than the publisher's version of record.
@@ -37,7 +38,7 @@ Optional extras enable additional routes and the MCP server:
 | `aps` | the APS route that reuses your browser's login cookies (browser-cookie3) |
 | `all` | everything above |
 
-`tls` and `aps` both work by making a request look more like your own browser than a script: `tls` matches Chrome's TLS fingerprint for hosts that turn away plain HTTPS clients, and `aps` reuses the APS session cookie you are already signed in with. Neither opens anything you are not licensed for, but both go a step beyond a plain API client, so they are worth checking against your institution's agreements before you enable them. A default install has neither; `all` includes them.
+`tls` and `aps` both work by making a request look more like your own browser than a script: `tls` matches Chrome's TLS fingerprint for hosts that turn away plain HTTPS clients, and `aps` reuses the APS session cookie you are already signed in with. Neither opens anything you are not licensed for, but both go a step beyond a plain API client, so they are worth checking against your institution's agreements before you enable them. A default install has neither; `all` includes them. Both take effect only in `scrape` mode (see Modes).
 
 ```bash
 pip install "fulltext-article-downloader[mcp,tls]"
@@ -47,7 +48,17 @@ For development, clone the repository and run `pip install -e ".[dev,all]"`. Mak
 
 ## 2. Configuration (API keys & email)
 
-All credentials are optional; each one unlocks a route. Without keys, and off campus, expect open-access papers, preprints and DOE-funded manuscripts to work and most paywalled articles to fail.
+### Modes
+
+`FULLTEXT_MODE` (or `--mode` on the command line) sets how far downloads go:
+
+| Mode | What it fetches |
+| --- | --- |
+| `open` (default) | Open-access copies only, through APIs and open file links (repositories, preprint servers, open-access publishers). The mode meant for AI agents; follow each copy's `license`. |
+| `api` | Also subscribed content through the Elsevier and Wiley APIs, with your keys and entitlement. Licenses rarely let that content go to an AI model, so use it for reading yourself unless yours does. |
+| `scrape` | Also publisher web pages, with a browser User-Agent (`springerpdf`, `crossref_tdm`, `aps`, `cambridge`, `elife`, `paperscraper`, publisher copies from `unpaywall` and `semantic`, Europe PMC's PDF render, supplement landing pages). Many publishers' terms restrict automated access to their sites: check them, and your institution's licenses, before using it. |
+
+All credentials are optional; each one unlocks a route. In `open` mode expect open-access papers, preprints and DOE-funded manuscripts to work and paywalled articles with no open copy to fail; the Elsevier and Wiley keys count only in `api` mode.
 
 | Service | Environment variable | Where to get the key |
 | --- | --- | --- |
@@ -83,7 +94,7 @@ Any of these forms is accepted everywhere an identifier is expected:
 ### Command-line interface (CLI)
 
 ```text
-fulltext-download <ID> [<ID> ...] [-o DIR] [--tools a,b,c] [--workers N] [--no-check] [--log-file FILE]
+fulltext-download <ID> [<ID> ...] [-o DIR] [--tools a,b,c] [--workers N] [--no-check] [--log-file FILE] [--mode open|api|scrape]
 ```
 
 ```bash
@@ -101,6 +112,7 @@ The command prints one JSON object per identifier and exits 0 only when every do
   "path": "papers/10.1021_jacs.3c13302.pdf",
   "source": "osti",
   "note": "OSTI accepted manuscript, not the publisher's version of record",
+  "license": null,
   "error": null,
   "attempts": [],
   "supplements": []
@@ -132,11 +144,11 @@ Options shared by all of them: `output_filename` (single download), `tools` (a l
 
 ### Supplementary files
 
-`fetch(..., supplements=True)`, `fetch_many(..., supplements=True)`, `fulltext-download --supplements` and the MCP tools' `supplements=true` also fetch the article's supplementary files (supporting information, data tables, videos). They are separate files from separate places, so they are saved next to the article as `<name>_si1.pdf`, `<name>_si2.xlsx`, ... and listed in the result's `supplements`. Sources: the ChemRxiv and Elsevier APIs, Europe PMC's supplement bundle for PMC articles, and otherwise the article's landing page (Springer Nature, Wiley, bioRxiv, ACS, RSC, PLOS and others link them there; most publishers serve supplements without a subscription). Off by default because it costs one more request per article; a missing supplement never fails the download.
+`fetch(..., supplements=True)`, `fetch_many(..., supplements=True)`, `fulltext-download --supplements` and the MCP tools' `supplements=true` also fetch the article's supplementary files (supporting information, data tables, videos). They are separate files from separate places, so they are saved next to the article as `<name>_si1.pdf`, `<name>_si2.xlsx`, ... and listed in the result's `supplements`. Sources: the ChemRxiv API, Europe PMC's supplement bundle for PMC articles, the Elsevier API in `api` mode, and in `scrape` mode the article's landing page (Springer Nature, Wiley, bioRxiv, ACS, RSC, PLOS and others link them there). Off by default because it costs one more request per article; a missing supplement never fails the download.
 
 ### MCP server (for agents)
 
-`fulltext-mcp` exposes two tools, `get_paper(identifier, output_dir="", tools=None, supplements=False)` and `get_papers(identifiers, output_dir="", max_workers=4, supplements=False)`, returning the structure shown above. It needs the `mcp` extra and reads the same keys as the CLI. `FULLTEXT_OUTPUT_DIR` sets where files go when a call gives no output directory (default `./papers`).
+`fulltext-mcp` exposes two tools, `get_paper(identifier, output_dir="", tools=None, supplements=False)` and `get_papers(identifiers, output_dir="", max_workers=4, supplements=False)`, returning the structure shown above. It needs the `mcp` extra and reads the same keys and `FULLTEXT_MODE` as the CLI; keep the default `open` mode for agents, since what they read goes to an AI model. `FULLTEXT_OUTPUT_DIR` sets where files go when a call gives no output directory (default `./papers`).
 
 Claude Code:
 
@@ -183,7 +195,7 @@ Many articles are not open-access, and publishers explicitly restrict or discour
 fulltext-download 10.1109/GROUP4.2007.4347715 -o papers
 ```
 
-The `error` field lists every route tried and why it failed. A failure almost always means the article is paywalled with no open-access copy, or that a host blocked automated access.
+The `error` field lists every route tried and why it failed. A failure almost always means the mode allows no copy of the article (in `open` mode: it is paywalled with no open-access copy), or that a host blocked automated access.
 
 If you see an error like ``Failed to load APS cookies``, please make sure you are running Python using an application that has full disk access.
 
@@ -212,7 +224,9 @@ The tool is composed of multiple sub-tools intended to support various publisher
 | Zenodo             | `zenodo` |
 | Others             | `unpaywall` → `europepmc` → `crossref_tdm` → `osti` → `semantic` → `elsevier` |
 
-arXiv, PMC and OpenReview ids go straight to `arxiv`, `pmc` and `openreview` (OpenReview currently answers automated requests with a challenge; the route then says so). `pmc` fetches Europe PMC's PDF render and, when that endpoint refuses (it throttles hosts that ask for many articles in a row), the full-text JATS XML from Europe PMC's REST service or from NCBI's efetch, which also serves author manuscripts (`NCBI_API_KEY` is optional and raises NCBI's rate limit).
+arXiv, PMC and OpenReview ids go straight to `arxiv`, `pmc` and `openreview` (OpenReview currently answers automated requests with a challenge; the route then says so). `pmc` fetches the full-text JATS XML from Europe PMC's REST service or from NCBI's efetch, which also serves author manuscripts (`NCBI_API_KEY` is optional and raises NCBI's rate limit); both archives ask programs to use these APIs. In `scrape` mode it first tries Europe PMC's PDF render.
+
+Which of these routes run depends on the mode (see Modes); results carry `license` when the source states the copy's license (Unpaywall, Europe PMC, bioRxiv).
 
 What the less obvious tools do:
 
@@ -224,16 +238,16 @@ What the less obvious tools do:
 * `unpaywall` and `semantic` also accept repository landing pages: when an index lists the page rather than the file (HAL, DSpace, Columbia Academic Commons), the tool reads the `citation_pdf_url` tag the page carries for Google Scholar and downloads that.
 * `chemrxiv` goes through the Cambridge Open Engage API, which works from hosts that chemrxiv.org itself blocks. The API resolves only the DOI of an item's latest version, so a base DOI or an older version is retried with the version suffixes.
 * `biorxiv` asks the bioRxiv API which server (bioRxiv or medRxiv) holds the DOI and which version is current, then fetches that PDF. Requests are paced (the site answers 429 with a 100 s Retry-After after a burst) and the transient 503s it returns are retried; when the API itself is throttling, the unversioned URL, which redirects to the current version, is tried on both servers.
-* `mdpi` builds the article's path on MDPI's CDN (`mdpi-res.com`) from the Crossref record; www.mdpi.com itself refuses requests from cloud-provider address ranges.
+* `mdpi` builds the article's path on MDPI's CDN (`mdpi-res.com`), where MDPI serves its PDFs, from the Crossref record.
 * `zenodo` downloads the PDF attached to a Zenodo record (10.5281 DOIs); a concept DOI resolves to the latest version.
 * `wiley` is also used for society journals hosted on Wiley Online Library (AGU and others): Crossref lists their full-text links on wiley.com, and the TDM API serves them. Likewise `elsevier` is added for journals whose Crossref links point at Elsevier, and it closes the default list because Elsevier's API also serves society journals it distributes (ASH's Blood) under their own publisher name; a non-Elsevier DOI costs one quick 404.
 * `semantic` also downloads the arXiv version named in a record's `externalIds` when the record lists no PDF, and with `SEMANTIC_SCHOLAR_API_KEY` searches by title for a second record of the same paper (the search endpoint answers 429 without a key). Requests are spaced one second apart, Semantic Scholar's limit.
 
-Downloads send a browser User-Agent, retry with a plain one for repositories that serve PDFs only to non-browser clients, and, with the `tls` extra, once more with a Chrome TLS fingerprint. Wiley requests are paced to 30 per 10 minutes (the published limit is 60, but the API answers HTTP 500 from about 35 on), Crossref requests to its polite-pool limit, and transient 429/5xx responses are retried once.
+Downloads send a User-Agent that names this tool and retry with the plain python-requests one; in `scrape` mode they send a browser User-Agent instead and, with the `tls` extra, retry once more with a Chrome TLS fingerprint. Wiley requests are paced to 30 per 10 minutes (the published limit is 60, but the API answers HTTP 500 from about 35 on), Crossref requests to its polite-pool limit, and transient 429/5xx responses are retried once.
 
 Routes that return preprints or accepted manuscripts (`arxiv`, `chemrxiv`, `biorxiv`, `osti`, `semantic`, repository copies from `unpaywall` and `europepmc`) set `note` in the result. See ``PUBLISHER_TOOL_MAP`` in ``downloader.py``.
 
-> **Tip** – Scraping-based methods (`springerpdf`, `elife`, `cambridge`, etc.) can break if sites change layout or due to access limits; favour official APIs and Unpaywall for large-scale downloads.
+> **Tip** – Scraping-based methods (`springerpdf`, `elife`, `cambridge`, etc.) can break if sites change layout or due to access limits, and run only in `scrape` mode.
 
 ### Regression set
 
@@ -261,6 +275,6 @@ PUBLISHER_TOOL_MAP["Elsevier BV"] = ["elsevier", "unpaywall"]
 
 BSD 3-Clause. See the `LICENSE` file.
 
-Use this tool **only** for content you are legally entitled to access. Respect publisher terms and copyright laws. It does not use Sci-Hub or any similar site, and retrieves only what your own subscriptions, API keys and open-access licenses already permit; the optional `tls` and `aps` routes present your requests as a browser would, as described under Installation. The authors are **not** responsible for misuse.
+Use this tool **only** for content you are legally entitled to access. Respect publisher terms and copyright laws. It does not use Sci-Hub or any similar site, and retrieves only what your own subscriptions, API keys and open-access licenses already permit. By default it fetches only open-access copies; the `api` and `scrape` modes go further at your own discretion (see Modes). The authors are **not** responsible for misuse.
 
 Speed-coded by computron on vibes (ChatGPT 4.0) and caffeine; extended by Xu Huang with Claude.

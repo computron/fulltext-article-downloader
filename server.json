@@ -45,14 +45,19 @@
           "isRequired": false
         },
         {
+          "name": "FULLTEXT_MODE",
+          "description": "open (default; open-access copies only), api (also Elsevier and Wiley with your keys) or scrape (also publisher web pages); for api and scrape, check publishers' terms and your licenses",
+          "isRequired": false
+        },
+        {
           "name": "WILEY_API_KEY",
-          "description": "Wiley TDM token",
+          "description": "Wiley TDM token, used with FULLTEXT_MODE=api",
           "isRequired": false,
           "isSecret": true
         },
         {
           "name": "ELSEVIER_API_KEY",
-          "description": "Elsevier API key",
+          "description": "Elsevier API key, used with FULLTEXT_MODE=api",
           "isRequired": false,
           "isSecret": true
         },

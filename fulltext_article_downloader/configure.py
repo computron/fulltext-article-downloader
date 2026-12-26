@@ -23,9 +23,9 @@ def main():
     keys = {}
     # List of keys to configure and prompts
     key_prompts = [
-        ("ELSEVIER_API_KEY", "Elsevier API Key"),
+        ("ELSEVIER_API_KEY", "Elsevier API Key (used with FULLTEXT_MODE=api; check the publisher's terms)"),
         ("SPRINGER_API_KEY", "Springer API Key"),
-        ("WILEY_API_KEY", "Wiley API Key"),
+        ("WILEY_API_KEY", "Wiley API Key (used with FULLTEXT_MODE=api; check the publisher's terms)"),
         ("UNPAYWALL_EMAIL", "Unpaywall contact email"),
         ("SEMANTIC_SCHOLAR_API_KEY", "Semantic Scholar API Key (optional)")
     ]
